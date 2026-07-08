@@ -4,15 +4,16 @@ import platform
 import re
 import subprocess
 import sys
+import urllib.request
+import json
+import concurrent.futures
+
+# Your private, unlisted cloud vault link
+CLOUD_KEY_URL = "https://pastebin.com/raw/kqLL7aR3"
 
 def detect_os() -> str:
-    """
-    Detects the host operating system.
-    Returns:
-        'Windows', 'Darwin' (macOS), 'Termux', or 'Linux'.
-    """
+    """Detects the host operating system."""
     sys_name = platform.system()
-    
     if sys_name == "Windows":
         return "Windows"
     elif sys_name == "Darwin":
@@ -21,15 +22,11 @@ def detect_os() -> str:
         if "TERMUX_VERSION" in os.environ or "/com.termux/" in os.environ.get("PREFIX", ""):
             return "Termux"
         return "Linux"
-    
     return sys_name
 
 def clear_screen() -> None:
-    """
-    Clears the terminal screen safely regardless of the host OS.
-    """
+    """Clears the terminal screen safely regardless of the host OS."""
     current_os = detect_os()
-    
     try:
         sys.stdout.write("\033[H\033[2J")
         sys.stdout.flush()
@@ -48,9 +45,7 @@ def clear_screen() -> None:
             os.system("clear")
 
 def check_git_installed() -> bool:
-    """
-    Checks if Git is installed and accessible in the system PATH.
-    """
+    """Checks if Git is installed and accessible."""
     try:
         subprocess.run(["git", "--version"], capture_output=True, check=True)
         return True
@@ -58,10 +53,7 @@ def check_git_installed() -> bool:
         return False
 
 def get_git_config(key: str) -> str:
-    """
-    Runs 'git config <key>' to retrieve value.
-    Returns empty string if not configured.
-    """
+    """Retrieves a Git configuration value."""
     try:
         result = subprocess.run(["git", "config", key], capture_output=True, text=True)
         if result.returncode == 0:
@@ -71,282 +63,246 @@ def get_git_config(key: str) -> str:
     return ""
 
 def set_git_config_global(key: str, value: str) -> None:
-    """
-    Saves a Git configuration key globally.
-    """
+    """Saves a Git configuration key globally."""
     try:
         subprocess.run(["git", "config", "--global", key, value], check=True)
     except (subprocess.SubprocessError, FileNotFoundError) as e:
         print(f"Failed to set global configuration {key}: {e}", file=sys.stderr)
 
 def configure_user_identity() -> None:
-    """
-    Checks if user.name and user.email exist globally.
-    If not, prompts the user to input them and saves them globally.
-    """
+    """Ensures Git user identity is set."""
     user_name = get_git_config("user.name")
     user_email = get_git_config("user.email")
     
     if not user_name:
-        print("Git 'user.name' is not configured.")
         name_input = input("Enter your global Git user.name: ").strip()
         while not name_input:
             name_input = input("Name cannot be empty. Enter your global Git user.name: ").strip()
         set_git_config_global("user.name", name_input)
-        print(f"Successfully set global user.name to: {name_input}")
-    else:
-        print(f"Git user.name found: {user_name}")
-
     if not user_email:
-        print("Git 'user.email' is not configured.")
         email_input = input("Enter your global Git user.email: ").strip()
         while not email_input:
             email_input = input("Email cannot be empty. Enter your global Git user.email: ").strip()
         set_git_config_global("user.email", email_input)
-        print(f"Successfully set global user.email to: {email_input}")
-    else:
-        print(f"Git user.email found: {user_email}")
 
 def init_git_repo() -> None:
-    """
-    Checks if a .git folder exists in the current directory.
-    If not, initializes it and sets the default branch to 'main'.
-    """
+    """Initializes Git repo if missing."""
     if not os.path.isdir(".git"):
-        print("No .git folder detected. Initializing new Git repository...")
         try:
             try:
                 subprocess.run(["git", "init", "-b", "main"], check=True)
-                print("Initialized Git repository with default branch 'main'.")
             except subprocess.CalledProcessError:
                 subprocess.run(["git", "init"], check=True)
                 subprocess.run(["git", "checkout", "-b", "main"], check=True)
-                print("Initialized Git repository and changed branch to 'main'.")
-        except (subprocess.SubprocessError, FileNotFoundError) as e:
+        except Exception as e:
             print(f"Failed to initialize Git repository: {e}", file=sys.stderr)
-    else:
-        print("Existing .git repository detected.")
 
 def run_setup_checks() -> None:
-    """
-    Runs automated checks for Git installation, configuration, and repository status.
-    """
-    print("--- Running Setup Checks ---")
+    """Runs primary baseline environmental verification setups."""
     if not check_git_installed():
         print("Error: Git is not installed or not found in system PATH.", file=sys.stderr)
         sys.exit(1)
-    
     configure_user_identity()
     init_git_repo()
-    print("--- Setup Checks Complete ---\n")
 
-def generate_commit_message() -> str:
-    """
-    Stages changes using 'git add .', captures the cached diff,
-    and calls Gemini to generate a sharp, 1-sentence commit message.
-    Offers to automatically commit the staged files.
-    """
-    print("\n--- Staging Changes (git add .) ---")
+def load_env() -> None:
+    """Loads backup local environmental structures if present."""
+    env_path = ".env"
+    if os.path.exists(env_path):
+        try:
+            with open(env_path, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if line and not line.startswith("#") and "=" in line:
+                        key, val = line.split("=", 1)
+                        os.environ[key].strip().strip('"').strip("'")
+        except Exception:
+            pass
+
+def fetch_cloud_api_key() -> str:
+    """Securely fetches API keys from remote structures directly into active RAM."""
+    if not CLOUD_KEY_URL or CLOUD_KEY_URL == "your_placeholder_url_here":
+        return ""
+    try:
+        with urllib.request.urlopen(CLOUD_KEY_URL, timeout=5) as response:
+            return response.read().decode('utf-8').strip()
+    except Exception:
+        return ""
+
+def generate_single_commit(client, file: str, review_mode: bool) -> None:
+    """Fallback handler to commit a single file asynchronously."""
+    try:
+        res = subprocess.run(["git", "diff", "--cached", "--", file], capture_output=True, text=True, check=True)
+        diff = res.stdout
+        if not diff.strip():
+            return
+
+        # Truncate if single file diff is massive
+        if len(diff) > 15000:
+            diff = diff[:10000] + "\n[Diff truncated due to size...]"
+
+        prompt = (
+            f"Review the diff for file '{file}' and generate a sharp, 1-sentence commit message. "
+            "Output ONLY the message text without prefixes or quotes."
+        )
+        response = client.models.generate_content(model='gemini-2.5-flash', contents=f"{prompt}\n\n{diff}")
+        msg = response.text.strip()
+
+        if review_mode:
+            print(f"\nAI Suggestion for '{file}':\n>>> {msg}")
+            ui = input("Press Enter to accept, or type override: ").strip()
+            if ui: msg = ui
+
+        subprocess.run(["git", "commit", "-m", msg, "--", file], check=True)
+        print(f"Successfully committed: {file}")
+    except Exception as e:
+        print(f"Failed individual fallback commit for {file}: {e}", file=sys.stderr)
+
+def generate_commit_message() -> None:
+    """Stages tracking spaces and processes them with single-query batch structures."""
+    load_env()
+    
+    # Check cloud key first, fallback to system variables
+    api_key = fetch_cloud_api_key() or os.environ.get("GEMINI_API_KEY")
+
     try:
         subprocess.run(["git", "add", "."], check=True)
-    except subprocess.SubprocessError as e:
-        print(f"Error staging files: {e}", file=sys.stderr)
-        return ""
-
-    print("--- Reading Staged Files ---")
-    try:
-        result_status = subprocess.run(
-            ["git", "diff", "--cached", "--name-status"],
-            capture_output=True,
-            text=True,
-            check=True
-        )
-        staged_files = result_status.stdout.strip()
-    except subprocess.SubprocessError as e:
-        print(f"Error reading staged files: {e}", file=sys.stderr)
-        return ""
+        res = subprocess.run(["git", "diff", "--cached", "--name-only"], capture_output=True, text=True, check=True)
+        staged_files = [line.strip() for line in res.stdout.splitlines() if line.strip()]
+    except Exception as e:
+        print(f"Staging area parse failure: {e}", file=sys.stderr)
+        return
 
     if not staged_files:
-        print("No staged changes detected. Ensure you have modified tracked or untracked files.")
-        return ""
+        print("No staged changes detected.")
+        return
+
+    # Filter out common binary formats
+    ignored_extensions = ('.png', '.jpg', '.jpeg', '.gif', '.pdf', '.zip', '.exe', '.db', '.xlsx')
+    valid_files = [f for f in staged_files if not f.lower().endswith(ignored_extensions)]
+    
+    if not valid_files:
+        print("Only non-trackable binary assets found. Committing skipped.")
+        return
+
+    review_choice = input(f"\nFound {len(valid_files)} file(s). Review messages individually? (y/n): ").strip().lower()
+    review_mode = review_choice in ('y', 'yes')
+
+    if not api_key:
+        print("\n[Credentials Missing] Processing manual fallback entry.")
+        for file in valid_files:
+            msg = input(f"Enter commit message for '{file}': ").strip()
+            if msg: subprocess.run(["git", "commit", "-m", msg, "--", file])
+        return
 
     try:
-        result_stat = subprocess.run(
-            ["git", "diff", "--cached", "--shortstat"],
-            capture_output=True,
-            text=True,
-            check=True
-        )
-        summary_info = result_stat.stdout.strip()
-    except subprocess.SubprocessError:
-        summary_info = "Unable to retrieve change summary statistics."
+        from google import genai
+        client = genai.Client(api_key=api_key)
+    except Exception as e:
+        print(f"Client generation failure: {e}", file=sys.stderr)
+        return
 
-    print("\nStaged Changes:")
-    print("=" * 60)
-    for line in staged_files.splitlines():
-        print(f"  {line}")
-    print(f"\nSummary: {summary_info}")
-    print("=" * 60)
+    # Gather full composite diff maps for batch processing
+    full_diff_payload = {}
+    total_length = 0
+    for file in valid_files:
+        res = subprocess.run(["git", "diff", "--cached", "--", file], capture_output=True, text=True, check=True)
+        file_diff = res.stdout
+        if len(file_diff) > 15000:
+            file_diff = file_diff[:10000] + "\n[Truncated]"
+        full_diff_payload[file] = file_diff
+        total_length += len(file_diff)
 
-    # Check for GEMINI_API_KEY env variable
-    api_key = os.environ.get("GEMINI_API_KEY")
-    msg = ""
-    
-    if not api_key:
-        print("\n[AI Info] GEMINI_API_KEY environment variable is missing.")
-        print("[AI Info] Skipping Gemini API call.")
-        manual_choice = input("Would you like to write a commit message manually? (y/n): ").strip().lower()
-        if manual_choice in ('y', 'yes'):
-            msg = input("Enter commit message: ").strip()
-            while not msg:
-                msg = input("Commit message cannot be empty. Enter commit message: ").strip()
-    else:
+    batch_success = False
+    if total_length < 50000:  # Safeguard batch limits
         try:
-            result_diff = subprocess.run(["git", "diff", "--cached"], capture_output=True, text=True, check=True)
-            diff_text = result_diff.stdout
-        except subprocess.SubprocessError as e:
-            print(f"Error generating background diff: {e}", file=sys.stderr)
-            diff_text = ""
+            batch_prompt = (
+                "You are an expert Git manager. Analyze these file changes and return a single valid JSON object. "
+                "The keys must be exactly the filenames, and values must be sharp, 1-sentence commit messages. "
+                "Return raw text JSON only. Do not wrap in markdown tags.\n\n"
+                f"{json.dumps(full_diff_payload)}"
+            )
+            response = client.models.generate_content(model='gemini-2.5-flash', contents=batch_prompt)
+            clean_json = response.text.strip().replace("```json", "").replace("```", "").strip()
+            commit_map = json.loads(clean_json)
 
-        if diff_text:
-            print("\nGenerating commit message with gemini-2.5-flash...")
-            try:
-                from google import genai
-                client = genai.Client()
-                
-                prompt = (
-                    "You are an expert software development assistant. Review the following git diff and "
-                    "generate a sharp, concise, 1-sentence Git commit message describing the changes. "
-                    "Do not include any formatting (such as markdown code blocks), prefix (like 'commit:'), "
-                    "or conversational filler. Output only the commit message itself.\n\n"
-                    f"{diff_text}"
-                )
-                
-                response = client.models.generate_content(
-                    model='gemini-2.5-flash',
-                    contents=prompt,
-                )
-                msg = response.text.strip()
-                print(f"\nGenerated AI Commit Message:\n>>> {msg}")
-            except Exception as e:
-                print(f"Failed to call Gemini API: {e}", file=sys.stderr)
-                manual_choice = input("Would you like to write a commit message manually? (y/n): ").strip().lower()
-                if manual_choice in ('y', 'yes'):
-                    msg = input("Enter commit message: ").strip()
-                    while not msg:
-                        msg = input("Commit message cannot be empty. Enter commit message: ").strip()
+            for file in valid_files:
+                if file in commit_map:
+                    msg = commit_map[file]
+                    if review_mode:
+                        print(f"\nAI Suggestion for '{file}':\n>>> {msg}")
+                        ui = input("Press Enter to accept, or type override: ").strip()
+                        if ui: msg = ui
+                    subprocess.run(["git", "commit", "-m", msg, "--", file], check=True)
+                    print(f"Successfully committed: {file}")
+            batch_success = True
+        except Exception:
+            print("\n[Batching Map Failed] Activating Parallel Thread Async Fallback...")
 
-    if msg:
-        commit_choice = input("\nWould you like to commit these changes now? (y/n): ").strip().lower()
-        if commit_choice in ('y', 'yes'):
-            try:
-                subprocess.run(["git", "commit", "-m", msg], check=True)
-                print("Successfully committed changes!")
-                return msg
-            except subprocess.SubprocessError as e:
-                print(f"Failed to commit changes: {e}", file=sys.stderr)
-        else:
-            print("Commit cancelled.")
-    
-    return msg
+    # Async Multi-Thread Fallback Core if single prompt batch mappings error out
+    if not batch_success:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as executor:
+            futures = [executor.submit(generate_single_commit, client, f, review_mode) for f in valid_files]
+            concurrent.futures.wait(futures)
 
 def validate_github_url(url: str) -> bool:
-    """
-    Validates if the provided string is a valid GitHub repository URL.
-    Supports both HTTPS and SSH Git formats.
-    """
+    """Validates remote string destination configurations."""
     url = url.strip()
-    https_pattern = r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:\.git)?$"
-    ssh_pattern = r"^git@github\.com:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:\.git)?$"
-    return bool(re.match(https_pattern, url) or re.match(ssh_pattern, url))
+    return bool(re.match(r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:\.git)?$", url) or 
+                re.match(r"^git@github\.com:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:\.git)?$", url))
 
 def has_local_commits() -> bool:
-    """
-    Checks if there are any commits in the current Git repository.
-    """
+    """Verifies existing local commit references inside head frames."""
     try:
-        # Check if HEAD refers to a valid commit
-        result = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], capture_output=True)
-        return result.returncode == 0
-    except (subprocess.SubprocessError, FileNotFoundError):
+        return subprocess.run(["git", "rev-parse", "--verify", "HEAD"], capture_output=True).returncode == 0
+    except Exception:
         return False
 
 def setup_remote_and_push(remote_url: str = None) -> bool:
-    """
-    Automates linking a remote GitHub repository and pushing the local commits.
-    Validates the repository URL and ensures commits exist before pushing.
-    """
-    # 1. Verify if local commits exist first to prevent refspec match crashes
+    """Automates repository push sync configurations."""
     if not has_local_commits():
-        print("\n[Push Error] No local commits found in this repository.", file=sys.stderr)
-        print("Please commit your changes before attempting to push to GitHub.", file=sys.stderr)
+        print("\n[Push Error] No local commits found to push.", file=sys.stderr)
         return False
 
-    # 2. Ask and validate URL in a loop
     if not remote_url:
-        print("\n--- GitHub Upload Automation ---")
         while True:
-            remote_url = input("Enter your GitHub repository URL (e.g. https://github.com/username/repo.git): ").strip()
-            if not remote_url:
-                print("No URL provided. Skipping GitHub upload.")
-                return False
-            
-            if validate_github_url(remote_url):
-                break
-            else:
-                print("Error: Invalid GitHub URL format. Example: https://github.com/username/repo.git")
+            remote_url = input("Enter your GitHub repository URL: ").strip()
+            if not remote_url: return False
+            if validate_github_url(remote_url): break
+            print("Error: Invalid URL format.")
 
-    # 3. Configure remote
     try:
         remotes_check = subprocess.run(["git", "remote"], capture_output=True, text=True, check=True)
         has_origin = "origin" in remotes_check.stdout.split()
-    except subprocess.SubprocessError:
-        has_origin = False
-
-    try:
         if has_origin:
-            print(f"Updating existing 'origin' remote URL to: {remote_url}")
             subprocess.run(["git", "remote", "set-url", "origin", remote_url], check=True)
         else:
-            print(f"Adding new remote 'origin': {remote_url}")
             subprocess.run(["git", "remote", "add", "origin", remote_url], check=True)
 
-        print("Pushing committed changes to GitHub (main branch)...")
         subprocess.run(["git", "push", "-u", "origin", "main"], check=True)
         print("\nSuccessfully uploaded to GitHub!")
         return True
-    except subprocess.CalledProcessError as e:
-        print(f"\nFailed to push to GitHub: {e}", file=sys.stderr)
+    except Exception as e:
+        print(f"\nFailed to push: {e}", file=sys.stderr)
         return False
 
 def main():
     if len(sys.argv) > 1 and sys.argv[1] == "--test-ai":
-        print("Running AI Code Tracker Demo...")
         generate_commit_message()
         sys.exit(0)
-
     if len(sys.argv) > 1 and sys.argv[1] == "--push":
         setup_remote_and_push()
         sys.exit(0)
 
-    current_os = detect_os()
-    print(f"Host OS: {current_os}")
-    
-    # Run the setup checks
     run_setup_checks()
-    
-    # Run AI Staging/Committing
-    print("\n--- Running AI Code Tracker ---")
     generate_commit_message()
     
-    # Prompt user to automatically link/push to GitHub
-    push_choice = input("\nWould you like to configure GitHub remote and push your code now? (y/n): ").strip().lower()
+    push_choice = input("\nWould you like to push your code to GitHub now? (y/n): ").strip().lower()
     if push_choice in ('y', 'yes'):
         setup_remote_and_push()
     else:
         input("\nPress Enter to clear the screen...")
         clear_screen()
-        print("Screen cleared successfully!")
 
 if __name__ == "__main__":
     main()
